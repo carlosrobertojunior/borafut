@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "BoraFut",
+    "slug": "borafut",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/borafut-logo.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/borafut-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0e1914"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.borafut.app"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/borafut-logo.png",
+        "backgroundColor": "#0e1914"
+      },
+      "package": "com.borafut.app"
+    },
+    "web": {
+      "favicon": "./assets/borafut-logo.png"
+    }
+  }
+}
