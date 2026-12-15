@@ -130,7 +130,7 @@ begin
     values (p_player, p_month, 'monthly', p_amount);
   else
     update public.charges set amount = p_amount
-    where id = p_charge and kind = 'monthly' and paid_at is null;
+    where id = p_charge and kind in ('monthly', 'guest') and paid_at is null;
     if not found then raise exception 'Mensalidade pendente não encontrada'; end if;
   end if;
 end;
@@ -160,10 +160,51 @@ $$;
 revoke all on function public.receive_unbilled_member(uuid,date,text) from public, anon, authenticated;
 grant execute on function public.receive_unbilled_member(uuid,date,text) to authenticated;
 
+-- Avulsos têm uma cobrança por partida, não uma mensalidade recorrente.
+create or replace function public.sync_guest_match_charge()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    delete from public.charges
+    where player_id = old.player_id and match_id = old.match_id
+      and kind = 'guest' and paid_at is null;
+    return old;
+  end if;
+
+  if new.kind_snapshot = 'avulso' and new.status in ('confirmed', 'present') then
+    insert into public.charges(player_id, match_id, kind, amount)
+    select new.player_id, m.id, 'guest', m.guest_fee
+    from public.matches m where m.id = new.match_id and m.guest_fee > 0
+    on conflict (player_id, kind, match_id) do nothing;
+  else
+    delete from public.charges
+    where player_id = new.player_id and match_id = new.match_id
+      and kind = 'guest' and paid_at is null;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.sync_guest_match_charge() from public, anon, authenticated;
+drop trigger if exists sync_guest_match_charge on public.attendance;
+create trigger sync_guest_match_charge
+after insert or update of status, kind_snapshot or delete on public.attendance
+for each row execute function public.sync_guest_match_charge();
+
+-- Desativa o cadastro avulso sem partida nas versões que chegaram a instalar a função.
+do $$
+begin
+  if to_regprocedure('public.register_monthly_guest(text,date,numeric)') is not null then
+    revoke all on function public.register_monthly_guest(text,date,numeric) from public, anon, authenticated;
+  end if;
+end;
+$$;
+
 create or replace function public.generate_guest_monthly_charges(p_month date, p_amount numeric)
 returns integer language plpgsql security definer set search_path = '' as $$
 declare
-  created_count integer;
+  affected_count integer;
+  next_month date;
 begin
   if not public.is_admin() then raise exception 'Sem permissão'; end if;
   if p_month is null or extract(day from p_month) <> 1 then
@@ -172,12 +213,23 @@ begin
   if p_amount is null or not (p_amount >= 0.01 and p_amount < 100000000) then
     raise exception 'Informe um valor positivo válido';
   end if;
-  insert into public.charges(player_id, reference_month, kind, amount)
-  select id, p_month, 'monthly', p_amount
-  from public.players where active and kind = 'avulso'
-  on conflict (player_id, kind, reference_month) do nothing;
-  get diagnostics created_count = row_count;
-  return created_count;
+  next_month := (p_month + interval '1 month')::date;
+
+  perform 1 from public.matches m
+  where m.starts_at >= (p_month::timestamp at time zone 'America/Fortaleza')
+    and m.starts_at < (next_month::timestamp at time zone 'America/Fortaleza')
+  order by m.id for update;
+
+  insert into public.charges(player_id, match_id, kind, amount)
+  select a.player_id, a.match_id, 'guest', p_amount
+  from public.attendance a join public.matches m on m.id = a.match_id
+  where a.kind_snapshot = 'avulso' and a.status in ('confirmed', 'present')
+    and m.starts_at >= (p_month::timestamp at time zone 'America/Fortaleza')
+    and m.starts_at < (next_month::timestamp at time zone 'America/Fortaleza')
+  on conflict (player_id, kind, match_id) do update set amount = excluded.amount
+  where public.charges.paid_at is null and public.charges.amount is distinct from excluded.amount;
+  get diagnostics affected_count = row_count;
+  return affected_count;
 end;
 $$;
 
