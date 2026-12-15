@@ -1,0 +1,31 @@
+name: Supabase keepalive
+
+on:
+  schedule:
+    # 06:17, 14:17 e 22:17 no horário de Fortaleza (UTC−03:00).
+    - cron: '17 1,9,17 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      SUPABASE_URL: https://fuuzikznpzzpedjfskfc.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Consultar o banco sem gravar dados
+        shell: bash
+        run: |
+          if [[ -z "$SUPABASE_PUBLISHABLE_KEY" ]]; then
+            echo "::error::Configure o secret SUPABASE_PUBLISHABLE_KEY no repositorio."
+            exit 1
+          fi
+
+          curl --fail --silent --show-error --output /dev/null \
+            --connect-timeout 8 --max-time 20 --retry 2 --retry-max-time 45 \
+            --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            "$SUPABASE_URL/rest/v1/rpc/public_presence"
+          echo "Consulta ao Supabase concluida."
