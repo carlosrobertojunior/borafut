@@ -24,6 +24,7 @@
       "package": "com.borafut.app"
     },
     "web": {
+      "output": "single",
       "favicon": "./assets/electro-peladeiros.png"
     },
     "extra": {

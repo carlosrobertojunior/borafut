@@ -83,6 +83,30 @@ $$;
 revoke all on function public.add_guest_to_match(uuid,text) from public, anon, authenticated;
 grant execute on function public.add_guest_to_match(uuid,text) to authenticated;
 
+create or replace function public.remove_guest_from_match(p_match uuid, p_player uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  game public.matches%rowtype;
+begin
+  if not public.is_admin() then raise exception 'Sem permissão'; end if;
+
+  select * into game from public.matches where id = p_match for update;
+  if not found or game.status <> 'open' or
+     (game.starts_at at time zone 'America/Fortaleza')::date <
+       (clock_timestamp() at time zone 'America/Fortaleza')::date then
+    raise exception 'Esta lista não está aberta para alterações';
+  end if;
+
+  delete from public.attendance a
+  using public.players p
+  where a.match_id = p_match and a.player_id = p_player
+    and p.id = a.player_id and p.kind = 'avulso';
+end;
+$$;
+
+revoke all on function public.remove_guest_from_match(uuid,uuid) from public, anon, authenticated;
+grant execute on function public.remove_guest_from_match(uuid,uuid) to authenticated;
+
 create or replace function public.delete_athlete(p_player uuid)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
@@ -254,8 +278,25 @@ create or replace function public.public_presence()
 returns jsonb language sql stable security definer set search_path = '' as $$
   select jsonb_build_object(
     'players', coalesce((
-      select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by p.name)
-      from public.players p where p.active and p.kind = 'mensalista'
+      select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'kind', p.kind) order by p.name)
+      from public.players p where p.active and (
+        p.kind = 'mensalista' or exists (
+          select 1 from public.attendance a join public.matches m on m.id = a.match_id
+          where a.player_id = p.id and a.status in ('confirmed', 'present')
+            and m.status = 'open' and m.starts_at > now()
+        )
+      )
+    ), '[]'::jsonb),
+    'ranking', coalesce((
+      select jsonb_agg(to_jsonb(r) order by r.goals desc, r.name)
+      from (
+        select p.id, p.name, coalesce(sum(a.goals), 0) as goals
+        from public.players p
+        left join public.attendance a on a.player_id = p.id and a.status = 'present'
+        where (p.active and p.kind = 'mensalista') or p.kind = 'avulso'
+        group by p.id, p.name, p.kind
+        having p.kind = 'mensalista' or coalesce(sum(a.goals), 0) > 0
+      ) r
     ), '[]'::jsonb),
     'matches', coalesce((
       select jsonb_agg(jsonb_build_object('id', m.id, 'starts_at', m.starts_at) order by m.starts_at)
@@ -266,7 +307,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
       from public.attendance a
       join public.players p on p.id = a.player_id
       join public.matches m on m.id = a.match_id
-      where p.active and p.kind = 'mensalista' and m.status = 'open' and m.starts_at > now()
+      where p.active and m.status = 'open' and m.starts_at > now()
         and a.status in ('confirmed', 'present', 'absent')
     ), '[]'::jsonb)
   );
@@ -304,9 +345,49 @@ begin
 end;
 $$;
 
-revoke all on function public.public_presence(), public.set_public_confirmation(uuid,uuid,boolean)
+create or replace function public.add_public_guest(p_match uuid, p_name text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  game public.matches%rowtype;
+  guest_name text := btrim(regexp_replace(p_name, '[[:space:]]+', ' ', 'g'));
+  guest_id uuid;
+  guest_status text;
+begin
+  if guest_name is null or char_length(guest_name) not between 2 and 80 then
+    raise exception 'Informe um nome de 2 a 80 caracteres';
+  end if;
+  select * into game from public.matches where id = p_match for update;
+  if not found or game.status <> 'open' or clock_timestamp() >= game.starts_at then
+    raise exception 'A lista desta partida está fechada';
+  end if;
+
+  select p.id, a.status into guest_id, guest_status
+  from public.attendance a join public.players p on p.id = a.player_id
+  where a.match_id = p_match and lower(p.name) = lower(guest_name)
+  order by a.status = 'cancelled', p.id
+  limit 1;
+  if guest_status in ('confirmed', 'present') then return; end if;
+  if guest_status = 'absent' then raise exception 'A presença já foi conferida pelo administrador'; end if;
+  if guest_id is not null and not exists (
+    select 1 from public.players where id = guest_id and active and kind = 'avulso'
+  ) then raise exception 'Use a caixa da lista se o jogador já for mensalista'; end if;
+  if (select count(*) from public.attendance where match_id = p_match
+      and status in ('confirmed', 'present', 'absent')) >= game.capacity
+  then raise exception 'A lista está lotada'; end if;
+
+  if guest_id is null then
+    insert into public.players(name, kind, monthly_fee)
+    values (guest_name, 'avulso', 0) returning id into guest_id;
+  end if;
+  insert into public.attendance(match_id, player_id, status, kind_snapshot)
+  values (p_match, guest_id, 'confirmed', 'avulso')
+  on conflict (match_id, player_id) do update set status = 'confirmed', kind_snapshot = 'avulso';
+end;
+$$;
+
+revoke all on function public.public_presence(), public.set_public_confirmation(uuid,uuid,boolean), public.add_public_guest(uuid,text)
   from public, anon, authenticated;
-grant execute on function public.public_presence(), public.set_public_confirmation(uuid,uuid,boolean)
+grant execute on function public.public_presence(), public.set_public_confirmation(uuid,uuid,boolean), public.add_public_guest(uuid,text)
   to anon;
 
 commit;

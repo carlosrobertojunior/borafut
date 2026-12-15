@@ -89,6 +89,8 @@ export default function App(){
  const [players,setPlayers]=useState<Player[]>([]),[matches,setMatches]=useState<Match[]>([]),[attendance,setAttendance]=useState<Attendance[]>([]),[charges,setCharges]=useState<Charge[]>([]);
  const [fee,setFee]=useState('50');
  const [capacity,setCapacity]=useState('20'),[guestFee,setGuestFee]=useState('15'),[month,setMonth]=useState(monthNow()),[method,setMethod]=useState('pix');
+ const [showMonthPicker, setShowMonthPicker] = useState(false);
+ const [pickerYear, setPickerYear] = useState(() => Number(monthNow().slice(0, 4)));
  const [loginMode, setLoginMode] = useState<'atleta' | 'admin' | null>(null);
  const [firstName, setFirstName] = useState('');
  const [birthDate, setBirthDate] = useState('');
@@ -116,6 +118,8 @@ export default function App(){
  const [deleteTarget, setDeleteTarget] = useState('');
  const [showMenu, setShowMenu] = useState(false);
  const [publicAttendance, setPublicAttendance] = useState(false);
+ const [publicRanking, setPublicRanking] = useState<{id: string; name: string; goals: number}[] | null>(null);
+ const [uncheckWithGoals, setUncheckWithGoals] = useState('');
  const [issuedKey, setIssuedKey] = useState<{playerId: string; value: string} | null>(null);
  const [operationError, setOperationError] = useState('');
  const [goals,setGoals]=useState<Record<string,string>>({});
@@ -139,13 +143,14 @@ export default function App(){
    if (error.code === 'PGRST202') throw new Error('A lista sem chave ainda não foi ativada no Supabase.');
    throw error;
   }
-  setPlayers(data.players.map((player: Pick<Player, 'id' | 'name'>): Player => ({
-   ...player, kind: 'mensalista', active: true, monthly_fee: 0, user_id: null,
+  setPlayers(data.players.map((player: Pick<Player, 'id' | 'name'> & Partial<Pick<Player, 'kind'>>): Player => ({
+   ...player, kind: player.kind ?? 'mensalista', active: true, monthly_fee: 0, user_id: null,
   })));
   setMatches(data.matches.map((game: Pick<Match, 'id' | 'starts_at'>): Match => ({
    ...game, title: '', status: 'open', capacity: 0, guest_fee: 0, location: '',
   })));
   setAttendance(data.attendance.map((entry: Omit<Attendance, 'goals'>): Attendance => ({...entry, goals: 0})));
+  setPublicRanking(data.ranking ?? null);
  }
  async function load() {
   if (publicAttendance && !session) return loadPublicAttendance();
@@ -209,19 +214,23 @@ export default function App(){
  const memberCharges = monthlyCharges.filter(charge => playersById.get(charge.player_id)?.kind === 'mensalista');
  const otherMonthlyCharges = monthlyCharges.filter(charge => playersById.get(charge.player_id)?.kind !== 'mensalista');
  const scores: Score[] = attendance
-  .filter(entry => entry.status === 'present' && playersById.get(entry.player_id)?.kind === 'mensalista')
+  .filter(entry => entry.status === 'present' && entry.goals > 0 && playersById.has(entry.player_id))
   .map(entry => ({...entry, name: pname(entry.player_id)}));
- const rank = [...new Map([
+ const privateRanking = [...new Map([
   ...players.filter(player => player.kind === 'mensalista').map(player => [player.id, player.name] as const),
   ...scores.map(score => [score.player_id, score.name] as const),
  ])].map(([id, name]) => ({
   id, name, goals: scores.filter(score => score.player_id === id).reduce((total, score) => total + score.goals, 0),
  })).sort((a, b) => b.goals - a.goals || a.name.localeCompare(b.name, 'pt-BR'));
+ const rank = publicAttendance && !session ? publicRanking ?? [] : privateRanking;
  const presencePlayers = players.filter(player => {
   const entry = rows.find(row => row.player_id === player.id);
   if (historyMatch) return entry?.status === 'present';
-  if (player.kind === 'avulso') return entry?.status === 'confirmed' || entry?.status === 'present';
+  if (player.kind === 'avulso') return admin ? !!entry : entry?.status === 'confirmed' || entry?.status === 'present';
   return player.active || !!entry;
+ }).sort((a, b) => {
+  if (a.kind !== b.kind) return a.kind === 'mensalista' ? -1 : 1;
+  return a.name.localeCompare(b.name, 'pt-BR');
  });
 
  async function openCalendarMatch(day: Date) {
@@ -261,7 +270,17 @@ export default function App(){
     p_match: matchId, p_player: id, p_confirmed: status === 'confirmed',
    }));
   }
-  return run(() => rpc('set_attendance', {p_match: matchId, p_player: id, p_status: status, p_goals: goals}));
+  return run(async () => {
+   await rpc('set_attendance', {p_match: matchId, p_player: id, p_status: status, p_goals: goals});
+   if (status === 'cancelled') {
+    setUncheckWithGoals('');
+    setGoals(previous => {
+     const next = {...previous};
+     delete next[`${matchId}:${id}`];
+     return next;
+    });
+   }
+  });
  }
  function resetAthleteForm() {
   setEditingAthlete('');
@@ -322,9 +341,9 @@ export default function App(){
     <Image source={clubLogo} resizeMode="contain"
      style={loginMode ? s.loginLogo : s.homeLogo} accessibilityLabel="Logo Electro Peladeiros"/>
     <Text accessibilityRole="header" style={[s.brand, s.centerText]}>{appName}</Text>
-    {!loginMode && <View style={[s.wrap, s.centerMenu]}>
-     <Button secondary label="Administrador" onPress={() => setLoginMode('admin')}/>
-     <Button secondary label="Acesso do atleta" onPress={() => setLoginMode('atleta')}/>
+    {!loginMode && <View style={s.accessButtons}>
+     <View style={s.accessButton}><Button secondary label="Administrador" onPress={() => setLoginMode('admin')}/></View>
+     <View style={s.accessButton}><Button secondary label="Acesso do atleta" onPress={() => setLoginMode('atleta')}/></View>
     </View>}
     {loginMode ? (
      <View style={[s.card, s.homeForm]}>
@@ -381,6 +400,7 @@ export default function App(){
       setIssuedKey(null);
       if (publicAttendance && !session) {
        setPublicAttendance(false);
+       setPublicRanking(null);
        setShowMenu(false);
        setPlayers([]);
        setMatches([]);
@@ -393,7 +413,7 @@ export default function App(){
       if (error) throw error;
      }, false)}/>
     <View accessibilityRole="list" style={s.menuList}>
-     {(publicAttendance && !session ? ['Presença'] : ['Presença', 'Artilharia', 'Mensalidades', ...(admin ? ['Atletas'] : [])]).map(item => (
+     {(publicAttendance && !session ? ['Presença', 'Artilharia'] : ['Presença', 'Artilharia', 'Mensalidades', ...(admin ? ['Atletas'] : [])]).map(item => (
       <TouchableOpacity key={item} accessibilityRole="button" accessibilityState={{selected: tab === item}}
        onPress={() => {
         if (item === 'Presença') {
@@ -510,10 +530,11 @@ export default function App(){
    {!match && <Text style={s.muted}></Text>}
   </> : <Text style={s.muted}>{publicAttendance ? 'Nenhuma partida aberta para confirmação.' : 'Escolha uma data no calendário.'}</Text>}
  </View>
- {admin && <View style={s.card}>
-  <Text style={s.heading}>Avulso</Text>
-  <Field label="Nome " value={guestName} onChangeText={setGuestName}/>
-  {!match && !canCreateSelectedDate && <Text style={s.muted}>Escolha a data da partida no Calendário.</Text>}
+ {(admin || (publicAttendance && !session)) && <View style={s.card}>
+  <Text accessibilityRole="header" style={s.heading}>Adicionar avulso</Text>
+  <Field label="Nome do avulso" value={guestName} onChangeText={setGuestName}/>
+  {!match && <Text style={s.muted}>{admin
+   ? 'Escolha a data da partida no Calendário.' : 'Selecione uma partida aberta no Calendário.'}</Text>}
   {historyMatch && <Text style={s.muted}>Escolha uma partida aberta para adicionar o avulso.</Text>}
   {!match && canCreateSelectedDate && showGuestMatchSetup && <>
    <Text style={s.muted}>Data da partida</Text>
@@ -521,24 +542,26 @@ export default function App(){
    <Field label="Número de vagas" value={capacity} onChangeText={setCapacity}/>
    <Field label="Valor do avulso (R$)" value={guestFee} onChangeText={setGuestFee}/>
   </>}
-  <Button disabled={busy || !guestName.trim() || !!historyMatch || (!match && !canCreateSelectedDate)}
-   label={!match && showGuestMatchSetup ? 'Abrir partida e confirmar' : 'Adicionar e confirmar'}
+  <Button disabled={busy || !guestName.trim() || !!historyMatch || (!match && (!admin || !canCreateSelectedDate)) ||
+   (!admin && !!match && Date.parse(match.starts_at) <= scheduleClock)}
+   label={admin && !match && showGuestMatchSetup ? 'Abrir partida e confirmar' : 'Adicionar e confirmar'}
    onPress={() => {
-    if (!match && !showGuestMatchSetup) {
+    if (admin && !match && !showGuestMatchSetup) {
      setShowGuestMatchSetup(true);
      return;
     }
     run(async () => {
      let matchId = match?.id;
-     if (!matchId) {
+     if (admin && !matchId) {
       if (!newMatchDate) throw new Error('Escolha a data da partida no calendário.');
       matchId = (await openCalendarMatch(newMatchDate)).id;
      }
-     await rpc('add_guest_to_match', {p_match: matchId, p_name: guestName.trim()});
+     if (!matchId) return;
+     await rpc(admin ? 'add_guest_to_match' : 'add_public_guest', {p_match: matchId, p_name: guestName.trim()});
      setGuestName('');
      setShowGuestMatchSetup(false);
     });
-   }}/>
+  }}/>
  </View>}
  <View style={s.card}>
     <View style={s.tableRow}>
@@ -554,12 +577,11 @@ export default function App(){
      const entry = rows.find(row => row.player_id === player.id);
      const checked = entry?.status === 'confirmed' || entry?.status === 'present';
      const awaitingResult = !entry || entry.status === 'confirmed' || entry.status === 'cancelled';
-     const canManageMember = admin && player.kind === 'mensalista';
      const canConfirmOwn = player.id === me?.id && !!match && Date.now() < Date.parse(match.starts_at);
      const canConfirmByName = publicAttendance && !session && player.kind === 'mensalista' &&
       !!match && Date.now() < Date.parse(match.starts_at);
-     const canConfirm = !historyMatch && match?.status === 'open' && awaitingResult &&
-      player.active && (canManageMember || canConfirmOwn || canConfirmByName);
+     const canConfirm = !historyMatch && match?.status === 'open' &&
+      (admin ? player.active || checked : awaitingResult && player.active && (canConfirmOwn || canConfirmByName));
      const goalKey = `${match?.id}:${player.id}`;
      const goalDraft = goals[goalKey] ?? String(entry?.goals ?? 0);
      const validGoals = /^\d+$/.test(goalDraft.trim()) && Number(goalDraft) <= 2147483647;
@@ -581,7 +603,13 @@ export default function App(){
           accessibilityLabel={`Presença de ${player.name}`}
           accessibilityState={{checked, disabled: busy || !canConfirm}}
           disabled={busy || !canConfirm}
-          onPress={() => mark(player.id, checked ? 'cancelled' : 'confirmed')}
+          onPress={() => {
+           if (admin && checked && (entry?.goals ?? 0) > 0) {
+            setUncheckWithGoals(goalKey);
+           } else {
+            mark(player.id, checked ? 'cancelled' : 'confirmed');
+           }
+          }}
           style={s.checkbox}
          >
           <Text style={s.checkboxMark}>{checked ? '✓' : ''}</Text>
@@ -602,7 +630,34 @@ export default function App(){
          </> : <Text style={s.text}>{entry?.goals ?? '—'}</Text>}
         </View>}
        </View>
-
+       {admin && canConfirm && checked && uncheckWithGoals === goalKey && <>
+        <Text style={s.muted}>Desmarcar a presença vai zerar os gols deste jogador nesta partida.</Text>
+        <View style={s.wrap}>
+         <Button disabled={busy} label="Desmarcar e zerar gols" onPress={() => mark(player.id, 'cancelled')}/>
+         <Button secondary disabled={busy} label="Cancelar" onPress={() => setUncheckWithGoals('')}/>
+        </View>
+       </>}
+       {admin && !historyMatch && match?.status === 'open' && player.kind === 'avulso' && entry && <>
+        {deleteTarget === goalKey && entry.goals > 0 &&
+         <Text style={s.muted}>Os gols deste avulso nesta partida também serão removidos.</Text>}
+        <View style={s.wrap}>
+         {deleteButton(goalKey, 'Remover avulso da lista', async () => {
+          const {error} = await supabase.rpc('remove_guest_from_match', {p_match: match.id, p_player: player.id});
+          if (error?.code === 'PGRST202') {
+           throw new Error('A remoção ainda não foi ativada no Supabase. Execute a versão atualizada de athlete-keys.sql.');
+          }
+          if (error) throw error;
+          setUncheckWithGoals('');
+          setGoals(previous => {
+           const next = {...previous};
+           delete next[goalKey];
+           return next;
+          });
+         })}
+        </View>
+        {deleteTarget === goalKey && !!operationError &&
+         <Text accessibilityRole="alert" style={s.text}>{operationError}</Text>}
+       </>}
       </View>
      );
     })}
@@ -612,17 +667,38 @@ export default function App(){
   <View style={s.card}>
    <Text accessibilityRole="header" style={s.heading}>Valor mês</Text>
    <Text style={s.brand}>{money(monthlyTotal)}</Text>
-   <Text style={s.muted}>
-    {monthlyReference.slice(0, 7).split('-').reverse().join('/')} · Cobranças lançadas
-   </Text>
+   <Text style={s.muted}>Cobranças lançadas</Text>
+   <Button secondary label={`Competência: ${monthlyReference.slice(0, 7).split('-').reverse().join('/')}`}
+    onPress={() => {
+     setPickerYear(Number(monthlyReference.slice(0, 4)));
+     setShowMonthPicker(!showMonthPicker);
+    }}/>
+   {showMonthPicker && <>
+    <View style={s.row}>
+     <Button secondary label="Ano anterior" onPress={() => setPickerYear(year => year - 1)}/>
+     <Text style={s.heading}>{pickerYear}</Text>
+     <Button secondary label="Próximo ano" onPress={() => setPickerYear(year => year + 1)}/>
+    </View>
+    <View style={s.calendarGrid}>
+     {Array.from({length: 12}, (_, index) => {
+      const reference = `${pickerYear}-${String(index + 1).padStart(2, '0')}-01`;
+      const label = new Date(Date.UTC(pickerYear, index, 1)).toLocaleDateString('pt-BR', {month: 'short', timeZone: 'UTC'});
+      return <View style={s.monthCell} key={reference}>
+       <Button label={label} secondary={reference !== monthlyReference} onPress={() => {
+        setMonth(reference);
+        setGuestChargeFeedback('');
+        setPaymentTarget('');
+        setShowMonthPicker(false);
+       }}/>
+      </View>;
+     })}
+    </View>
+   </>}
   </View>
   {admin && <View style={s.card}>
    <Text style={s.heading}>Gerar valor avulso</Text>
    <Text style={s.muted}>Gera uma cobrança pendente por avulso ativo na competência selecionada.</Text>
-   <Field label="Competência (AAAA-MM-01)" value={month} onChangeText={value => {
-    setMonth(value);
-    setGuestChargeFeedback('');
-   }}/>
+   <Text style={s.muted}>Competência: {monthlyReference.slice(0, 7).split('-').reverse().join('/')}</Text>
    <Field label="Valor por atleta avulso (R$)" value={guestMonthlyAmount} onChangeText={value => {
     setGuestMonthlyAmount(value);
     setGuestChargeFeedback('');
@@ -744,10 +820,12 @@ export default function App(){
  {tab === 'Artilharia' && <View style={s.card}>
   <Text accessibilityRole="header" style={s.heading}>Artilharia</Text>
   <View style={s.tableRow}>
-   <Text style={[s.heading, s.tableName]}>Mensalista</Text>
+   <Text style={[s.heading, s.tableName]}>Jogador</Text>
    <Text style={s.heading}>Total de gols</Text>
   </View>
-  {!rank.length && <Text style={s.muted}>Nenhum mensalista disponível.</Text>}
+  {!rank.length && <Text style={s.muted}>{publicAttendance && publicRanking === null
+   ? 'A artilharia pública ainda não está disponível. Atualize os dados após aplicar a migração.'
+   : 'Nenhum jogador disponível.'}</Text>}
   {rank.map(player => (
    <View key={player.id} style={[s.tableRow, s.inner]}>
     <Text style={[s.text, s.tableName]}>{player.name}</Text>
@@ -766,16 +844,18 @@ const s = StyleSheet.create({
  menuList: {borderWidth: 1, borderColor: colors.border, borderRadius: 8},
  menuOption: {padding: 12, flexDirection: 'row', justifyContent: 'space-between'},
  calendarGrid: {flexDirection: 'row', flexWrap: 'wrap'},
+ monthCell: {width: '25%', padding: 3},
  birthdayName: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4},
  calendarCell: {width: '14.2857%', padding: 2},
  calendarDay: {minHeight: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 8},
  calendarDayLabel: {width: '14.2857%', textAlign: 'center', color: colors.muted},
- home: {alignItems: 'center', paddingTop: 24, gap: 10},
+ home: {flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 24, gap: 12},
  loginLogo: {width: 80, height: 80},
  homeLogo: {width: 144, height: 144},
  homeForm: {width: '100%', maxWidth: 420},
  centerText: {textAlign: 'center'},
- centerMenu: {justifyContent: 'center'},
+ accessButtons: {width: '100%', maxWidth: 360, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8},
+ accessButton: {flexBasis: 150, flexGrow: 1, flexShrink: 1},
  brand: {fontSize: 32, fontWeight: '900', color: colors.navy},
  headerBrand: {fontSize: 20, flexShrink: 1},
  brandHeader: {minHeight: 44, justifyContent: 'center', paddingHorizontal: 58},
