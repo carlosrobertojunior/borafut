@@ -1,6 +1,19 @@
 # BoraFut ⚽
 Aplicativo mobile de gestão de futebol amador — React Native, Expo, TypeScript, Supabase/PostgreSQL.
 
+## Versão 1.1.0
+
+Para executar este repositório, instale as dependências com `npm ci`, copie
+`.env.example` para `.env.local` e preencha a URL do projeto e a chave pública
+do Supabase. Inicie com `npm start` ou `npx expo start --web`.
+
+No Supabase, execute [schema.sql](./supabase/schema.sql) apenas em um banco novo
+e depois aplique [athlete-keys.sql](./supabase/athlete-keys.sql). Em um banco
+BoraFut já configurado, reaplique somente o segundo arquivo. O administrador
+usa e-mail e senha; o mensalista pode entrar com a chave emitida no cadastro.
+
+As instruções de bootstrap abaixo são do starter original.
+
 ## MVP 0.1
 - Login de usuários previamente cadastrados no Supabase Auth.
 - Administrador: jogadores ativos/inativos, mensalistas/avulsos, partidas, lista de presença, registro de gols, geração de cobranças e baixa integral manual por Pix/dinheiro/outro.

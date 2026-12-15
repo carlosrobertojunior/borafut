@@ -2,28 +2,35 @@
   "expo": {
     "name": "BoraFut",
     "slug": "borafut",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
-    "icon": "./assets/borafut-logo.png",
-    "userInterfaceStyle": "dark",
+    "icon": "./assets/electro-peladeiros.png",
+    "userInterfaceStyle": "light",
     "splash": {
-      "image": "./assets/borafut-logo.png",
+      "image": "./assets/electro-peladeiros.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0e1914"
+      "backgroundColor": "#edf3fa"
     },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.borafut.app"
     },
     "android": {
+      "versionCode": 2,
       "adaptiveIcon": {
-        "foregroundImage": "./assets/borafut-logo.png",
-        "backgroundColor": "#0e1914"
+        "foregroundImage": "./assets/electro-peladeiros.png",
+        "backgroundColor": "#edf3fa"
       },
       "package": "com.borafut.app"
     },
     "web": {
-      "favicon": "./assets/borafut-logo.png"
-    }
+      "favicon": "./assets/electro-peladeiros.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "846c3e78-8246-4e5e-93ce-7ea6d3ee929a"
+      }
+    },
+    "owner": "carlos.robertojr"
   }
 }
