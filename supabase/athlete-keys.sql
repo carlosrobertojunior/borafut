@@ -250,4 +250,63 @@ grant execute on function public.register_athlete(text,text,text,numeric), publi
   public.set_match_goals(uuid,uuid,integer) to authenticated;
 grant execute on function public.athlete_data(text), public.set_athlete_confirmation(text, uuid, boolean) to anon;
 
+create or replace function public.public_presence()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object(
+    'players', coalesce((
+      select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by p.name)
+      from public.players p where p.active and p.kind = 'mensalista'
+    ), '[]'::jsonb),
+    'matches', coalesce((
+      select jsonb_agg(jsonb_build_object('id', m.id, 'starts_at', m.starts_at) order by m.starts_at)
+      from public.matches m where m.status = 'open' and m.starts_at > now()
+    ), '[]'::jsonb),
+    'attendance', coalesce((
+      select jsonb_agg(jsonb_build_object('player_id', a.player_id, 'match_id', a.match_id, 'status', a.status))
+      from public.attendance a
+      join public.players p on p.id = a.player_id
+      join public.matches m on m.id = a.match_id
+      where p.active and p.kind = 'mensalista' and m.status = 'open' and m.starts_at > now()
+        and a.status in ('confirmed', 'present', 'absent')
+    ), '[]'::jsonb)
+  );
+$$;
+
+create or replace function public.set_public_confirmation(p_match uuid, p_player uuid, p_confirmed boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  game public.matches%rowtype;
+  previous_status text;
+begin
+  if p_confirmed is null then raise exception 'Confirmação inválida'; end if;
+  select * into game from public.matches where id = p_match for update;
+  if not found or game.status <> 'open' or clock_timestamp() >= game.starts_at then
+    raise exception 'A lista desta partida está fechada';
+  end if;
+  perform 1 from public.players where id = p_player and active and kind = 'mensalista' for share;
+  if not found then raise exception 'Mensalista ativo não encontrado'; end if;
+
+  select status into previous_status from public.attendance
+  where match_id = p_match and player_id = p_player;
+  if previous_status in ('present', 'absent') then
+    raise exception 'A presença já foi conferida pelo administrador';
+  end if;
+  if p_confirmed and previous_status is distinct from 'confirmed' and
+    (select count(*) from public.attendance
+     where match_id = p_match and status in ('confirmed', 'present', 'absent')) >= game.capacity
+  then raise exception 'A lista está lotada'; end if;
+
+  insert into public.attendance(match_id, player_id, status, kind_snapshot)
+  values (p_match, p_player, case when p_confirmed then 'confirmed' else 'cancelled' end, 'mensalista')
+  on conflict (match_id, player_id) do update set status = excluded.status,
+    kind_snapshot = case when public.attendance.status = 'cancelled'
+      then excluded.kind_snapshot else public.attendance.kind_snapshot end;
+end;
+$$;
+
+revoke all on function public.public_presence(), public.set_public_confirmation(uuid,uuid,boolean)
+  from public, anon, authenticated;
+grant execute on function public.public_presence(), public.set_public_confirmation(uuid,uuid,boolean)
+  to anon;
+
 commit;

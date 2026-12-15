@@ -13,6 +13,7 @@ const colors = {
 };
 
 const clubLogo = require('./assets/electro-peladeiros.png');
+const appName = 'FUT-ELECTRO';
 
 type Player={id:string;name:string;athlete_number?:number;birth_date?:string|null;kind:'mensalista'|'avulso';monthly_fee:number;active:boolean;user_id:string|null};
 type Match={id:string;title:string;starts_at:string;location:string;capacity:number;guest_fee:number;status:string};
@@ -114,8 +115,7 @@ export default function App(){
  const [editingCharge, setEditingCharge] = useState('');
  const [deleteTarget, setDeleteTarget] = useState('');
  const [showMenu, setShowMenu] = useState(false);
- const [athleteScores, setAthleteScores] = useState<Score[]>([]);
- const [athleteKey, setAthleteKey] = useState('');
+ const [publicAttendance, setPublicAttendance] = useState(false);
  const [issuedKey, setIssuedKey] = useState<{playerId: string; value: string} | null>(null);
  const [operationError, setOperationError] = useState('');
  const [goals,setGoals]=useState<Record<string,string>>({});
@@ -133,18 +133,22 @@ export default function App(){
    subscription.unsubscribe();
   };
  }, []);
- async function loadAthlete(key: string) {
-  const {data, error} = await supabase.rpc('athlete_data', {p_key: key});
-  if (error) throw error;
-  setAdmin(false);
-  setPlayers([data.player]);
-  setMatches(data.matches);
-  setAttendance(data.attendance);
-  setCharges(data.charges);
-  setAthleteScores(data.scorers ?? []);
+ async function loadPublicAttendance() {
+  const {data, error} = await supabase.rpc('public_presence');
+  if (error) {
+   if (error.code === 'PGRST202') throw new Error('A lista sem chave ainda não foi ativada no Supabase.');
+   throw error;
+  }
+  setPlayers(data.players.map((player: Pick<Player, 'id' | 'name'>): Player => ({
+   ...player, kind: 'mensalista', active: true, monthly_fee: 0, user_id: null,
+  })));
+  setMatches(data.matches.map((game: Pick<Match, 'id' | 'starts_at'>): Match => ({
+   ...game, title: '', status: 'open', capacity: 0, guest_fee: 0, location: '',
+  })));
+  setAttendance(data.attendance.map((entry: Omit<Attendance, 'goals'>): Attendance => ({...entry, goals: 0})));
  }
  async function load() {
-  if (athleteKey) return loadAthlete(athleteKey);
+  if (publicAttendance && !session) return loadPublicAttendance();
   const [role, playerRows, matchRows, attendanceRows, chargeRows] = await Promise.all([
    supabase.rpc('is_admin'),
    supabase.from('players').select('*').order('name'),
@@ -166,7 +170,7 @@ export default function App(){
  async function run(fn:()=>Promise<void>,reload=true){if(busy)return;setBusy(true);setOperationError('');try{await fn();if(reload)await load()}catch(e){setOperationError(message(e))}finally{setBusy(false)}}
  useEffect(()=>{setAdmin(false);setPlayers([]);setMatches([]);setAttendance([]);setCharges([]);setGoals({});setTab('Presença');setOperationError('');if(session)load().catch(e=>setOperationError(message(e)));},[session?.user.id]);
  async function rpc(fn:string,args:Record<string,unknown>){const {error}=await supabase.rpc(fn,args);if(error)throw error;}
- const me = athleteKey ? players[0] : players.find(player => player.user_id === session?.user.id);
+ const me = session ? players.find(player => player.user_id === session.user.id) : undefined;
  const localToday = new Date(scheduleClock - fortalezaOffset).toISOString().slice(0, 10);
  const newMatchDate = scheduledDate ? new Date(`${scheduledDate}T08:00:00-03:00`) : null;
  const dateKey = (startsAt: string) => new Date(Date.parse(startsAt) - fortalezaOffset).toISOString().slice(0, 10);
@@ -204,7 +208,7 @@ export default function App(){
   memberPaymentKey(player.id) === paymentTarget && player.monthly_fee > 0);
  const memberCharges = monthlyCharges.filter(charge => playersById.get(charge.player_id)?.kind === 'mensalista');
  const otherMonthlyCharges = monthlyCharges.filter(charge => playersById.get(charge.player_id)?.kind !== 'mensalista');
- const scores: Score[] = athleteKey ? athleteScores : attendance
+ const scores: Score[] = attendance
   .filter(entry => entry.status === 'present' && playersById.get(entry.player_id)?.kind === 'mensalista')
   .map(entry => ({...entry, name: pname(entry.player_id)}));
  const rank = [...new Map([
@@ -251,10 +255,10 @@ export default function App(){
  function mark(id: string, status: string, goals = 0) {
   if (!match) return;
   const matchId = match.id;
-  if (athleteKey) {
-   if (id !== me?.id || (status !== 'confirmed' && status !== 'cancelled')) return;
-   return run(() => rpc('set_athlete_confirmation', {
-    p_key: athleteKey, p_match: matchId, p_confirmed: status === 'confirmed',
+  if (publicAttendance && !session) {
+   if (status !== 'confirmed' && status !== 'cancelled') return;
+   return run(() => rpc('set_public_confirmation', {
+    p_match: matchId, p_player: id, p_confirmed: status === 'confirmed',
    }));
   }
   return run(() => rpc('set_attendance', {p_match: matchId, p_player: id, p_status: status, p_goals: goals}));
@@ -312,45 +316,46 @@ export default function App(){
   </View>;
  }
 
- if (!session && !athleteKey) return (
+ if (!session && !publicAttendance) return (
   <SafeAreaView style={s.root}>
-   <View style={[s.header, s.menuBar]}>
-    <Button secondary disabled={busy} label="Menu"
-     onPress={() => {
-      setShowMenu(!showMenu);
-      setLoginMode(null);
-      setPassword('');
-      setOperationError('');
-     }}/>
-   </View>
    <ScrollView contentContainerStyle={[s.body, s.home]} keyboardShouldPersistTaps="handled">
     <Image source={clubLogo} resizeMode="contain"
      style={loginMode ? s.loginLogo : s.homeLogo} accessibilityLabel="Logo Electro Peladeiros"/>
-    <Text accessibilityRole="header" style={[s.brand, s.centerText]}>BORAFUT</Text>
-    {showMenu && !loginMode && <View style={[s.wrap, s.centerMenu]}>
+    <Text accessibilityRole="header" style={[s.brand, s.centerText]}>{appName}</Text>
+    {!loginMode && <View style={[s.wrap, s.centerMenu]}>
      <Button secondary label="Administrador" onPress={() => setLoginMode('admin')}/>
      <Button secondary label="Acesso do atleta" onPress={() => setLoginMode('atleta')}/>
     </View>}
     {loginMode ? (
      <View style={[s.card, s.homeForm]}>
-      <Text style={[s.heading, s.centerText]}>{loginMode === 'admin' ? 'Área administrativa' : 'Acesso do atleta'}</Text>
-      {loginMode === 'admin' && <Field label="E-mail" value={email} onChangeText={setEmail}/>}
-      <Field label={loginMode === 'admin' ? 'Senha' : 'Chave do atleta'} value={password} onChangeText={setPassword} secureTextEntry/>
+      <Text accessibilityRole="header" style={[s.heading, s.centerText]}>
+       {loginMode === 'admin' ? 'Área administrativa' : 'Lista de Presença'}
+      </Text>
+      {loginMode === 'admin' && <>
+       <Field label="E-mail" value={email} onChangeText={setEmail}/>
+       <Field label="Senha" value={password} onChangeText={setPassword} secureTextEntry/>
+      </>}
       {!!operationError && <Text accessibilityRole="alert" style={s.text}>{operationError}</Text>}
-      <Button disabled={busy} label={busy ? 'Entrando…' : 'Entrar'} onPress={() => run(async () => {
-       if (loginMode === 'atleta') {
-        const key = password.trim().toLowerCase();
-        if (!/^[a-f0-9]{32}$/.test(key)) throw new Error('Informe a chave individual fornecida pelo administrador.');
-        await loadAthlete(key);
-        setAthleteKey(key);
-       } else {
+      {loginMode === 'atleta' ? <Button disabled={busy || !ready} label="Confirmar" onPress={() => {
+       setScheduledDate('');
+       setShowPresenceCalendar(false);
+       setTab('Presença');
+       setPublicAttendance(true);
+       setLoginMode(null);
+       run(loadPublicAttendance, false);
+      }}/> : <Button disabled={busy} label={busy ? 'Entrando…' : 'Entrar'}
+       onPress={() => run(async () => {
         const {error} = await supabase.auth.signInWithPassword({email: email.trim(), password});
         if (error) throw error;
-       }
-       setPassword('');
+        setPassword('');
+        setLoginMode(null);
+        setShowMenu(false);
+       }, false)}/>}
+      <Button secondary disabled={busy} label="Voltar" onPress={() => {
        setLoginMode(null);
-       setShowMenu(false);
-      }, false)}/>
+       setPassword('');
+       setOperationError('');
+      }}/>
      </View>
     ) : !ready && <Text style={[s.muted, s.centerText]}>Verificando sessão…</Text>}
    </ScrollView>
@@ -363,7 +368,8 @@ export default function App(){
      <View style={s.brandLockup}>
       <Image source={clubLogo} resizeMode="contain"
        style={s.headerLogo} accessible={false}/>
-      <Text accessibilityRole="header" style={s.brand}>BORAFUT</Text>
+      <Text accessibilityRole="header" style={[s.brand, s.headerBrand]} numberOfLines={1}
+       adjustsFontSizeToFit>{appName}</Text>
      </View>
      <View style={s.headerMenu}>
       <Button secondary label="Menu" onPress={() => setShowMenu(!showMenu)}/>
@@ -373,8 +379,9 @@ export default function App(){
      <Text style={s.muted}>{admin ? 'Perfil: administrador' : 'Perfil: usuário · atleta'}</Text>
      <Button secondary disabled={busy} label="Sair" onPress={() => run(async () => {
       setIssuedKey(null);
-      if (athleteKey) {
-       setAthleteKey('');
+      if (publicAttendance && !session) {
+       setPublicAttendance(false);
+       setShowMenu(false);
        setPlayers([]);
        setMatches([]);
        setAttendance([]);
@@ -386,7 +393,7 @@ export default function App(){
       if (error) throw error;
      }, false)}/>
     <View accessibilityRole="list" style={s.menuList}>
-     {['Presença', 'Artilharia', 'Mensalidades', ...(admin ? ['Atletas'] : [])].map(item => (
+     {(publicAttendance && !session ? ['Presença'] : ['Presença', 'Artilharia', 'Mensalidades', ...(admin ? ['Atletas'] : [])]).map(item => (
       <TouchableOpacity key={item} accessibilityRole="button" accessibilityState={{selected: tab === item}}
        onPress={() => {
         if (item === 'Presença') {
@@ -407,7 +414,7 @@ export default function App(){
    </View>
    <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
     <View style={s.row}>
-     <Text style={[s.muted, s.tableName]}>{admin ? 'Administrador' : me?.name || 'Conta sem vínculo de atleta ou permissão de administrador'}</Text>
+     <Text style={[s.muted, s.tableName]}>{admin ? 'Administrador' : publicAttendance && !session ? 'Marque sua presença na linha do seu nome.' : me?.name || 'Conta sem vínculo de atleta ou permissão de administrador'}</Text>
      <Button secondary disabled={busy} label={busy ? 'Processando…' : 'Atualizar'} onPress={() => run(async () => {})}/>
     </View>
 
@@ -501,7 +508,7 @@ export default function App(){
    {admin && canCreateSelectedDate && newMatchDate && <Button disabled={busy} label="Cadastrar partida nesta data"
     onPress={() => run(async () => {await openCalendarMatch(newMatchDate);})}/>}
    {!match && <Text style={s.muted}></Text>}
-  </> : <Text style={s.muted}>Escolha uma data no calendário.</Text>}
+  </> : <Text style={s.muted}>{publicAttendance ? 'Nenhuma partida aberta para confirmação.' : 'Escolha uma data no calendário.'}</Text>}
  </View>
  {admin && <View style={s.card}>
   <Text style={s.heading}>Avulso</Text>
@@ -538,7 +545,7 @@ export default function App(){
      <Text style={[s.text, s.tableName]}>Primeiro nome</Text>
      <Text style={s.presenceColumn}>Presença</Text>
      <Text style={s.kindColumn}>Modalidade</Text>
-     <Text style={[s.text, s.presenceGoals]}>Gols</Text>
+     {!publicAttendance && <Text style={[s.text, s.presenceGoals]}>Gols</Text>}
     </View>
     {presencePlayers.length === 0 && <Text style={s.muted}>{historyMatch ? 'Nenhum participante registrado.' : 'Nenhum jogador disponível.'}</Text>}
     {presencePlayers.map(player => {
@@ -549,8 +556,10 @@ export default function App(){
      const awaitingResult = !entry || entry.status === 'confirmed' || entry.status === 'cancelled';
      const canManageMember = admin && player.kind === 'mensalista';
      const canConfirmOwn = player.id === me?.id && !!match && Date.now() < Date.parse(match.starts_at);
+     const canConfirmByName = publicAttendance && !session && player.kind === 'mensalista' &&
+      !!match && Date.now() < Date.parse(match.starts_at);
      const canConfirm = !historyMatch && match?.status === 'open' && awaitingResult &&
-      player.active && (canManageMember || canConfirmOwn);
+      player.active && (canManageMember || canConfirmOwn || canConfirmByName);
      const goalKey = `${match?.id}:${player.id}`;
      const goalDraft = goals[goalKey] ?? String(entry?.goals ?? 0);
      const validGoals = /^\d+$/.test(goalDraft.trim()) && Number(goalDraft) <= 2147483647;
@@ -561,7 +570,7 @@ export default function App(){
        <View style={s.tableRow}>
         <View style={s.tableName}>
          <View style={s.birthdayName}>
-         <Text style={s.text}>{historyMatch ? player.name : player.name.trim().split(/\s+/)[0]}</Text>
+         <Text style={s.text}>{historyMatch || publicAttendance ? player.name : player.name.trim().split(/\s+/)[0]}</Text>
          {!!birthday && <Text style={s.text} accessible={false}>🎁</Text>}
          </View>
          {!!birthday && <Text style={s.muted}>Aniversário: {birthday}</Text>}
@@ -579,7 +588,7 @@ export default function App(){
          </TouchableOpacity>
         </View>
         <Text style={s.kindColumn}>{player.kind === 'mensalista' ? 'Mensalista' : 'Avulso'}</Text>
-        <View style={s.presenceGoals}>
+        {!publicAttendance && <View style={s.presenceGoals}>
          {canEditGoals ? <>
           <TextInput
            accessibilityLabel={`Gols de ${player.name}`}
@@ -591,7 +600,7 @@ export default function App(){
           <Button secondary disabled={busy || !validGoals} label="Salvar"
            onPress={() => mark(player.id, 'present', Number(goalDraft))}/>
          </> : <Text style={s.text}>{entry?.goals ?? '—'}</Text>}
-        </View>
+        </View>}
        </View>
 
       </View>
@@ -761,14 +770,14 @@ const s = StyleSheet.create({
  calendarCell: {width: '14.2857%', padding: 2},
  calendarDay: {minHeight: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 8},
  calendarDayLabel: {width: '14.2857%', textAlign: 'center', color: colors.muted},
- menuBar: {alignItems: 'flex-end'},
- home: {alignItems: 'center', paddingTop: 30},
+ home: {alignItems: 'center', paddingTop: 24, gap: 10},
  loginLogo: {width: 80, height: 80},
- homeLogo: {width: '100%', maxWidth: 280, aspectRatio: 1},
+ homeLogo: {width: 144, height: 144},
  homeForm: {width: '100%', maxWidth: 420},
  centerText: {textAlign: 'center'},
  centerMenu: {justifyContent: 'center'},
  brand: {fontSize: 32, fontWeight: '900', color: colors.navy},
+ headerBrand: {fontSize: 20, flexShrink: 1},
  brandHeader: {minHeight: 44, justifyContent: 'center', paddingHorizontal: 58},
  brandLockup: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4},
  headerLogo: {width: 42, height: 42},
